@@ -1,5 +1,20 @@
 Hyperplayer launches FFmpeg as a separate process for MP4 export.
-The tested ffmpeg.exe is the unmodified Windows x64 static FFmpeg 9.1
+
+Bundled Windows encoder
+
+The Windows ZIP includes a static FFmpeg 9.1 executable built with libx264.
+It is licensed under the GNU General Public License, version 3 or later.
+See FFmpeg-LICENSE.txt and the x264 license supplied with the ZIP.
+
+Corresponding source and build instructions
+    https://github.com/hyperboxing/hyperplayer/releases/download/v1.2/hyperplayer_v1.2_ffmpeg_source.zip
+
+SHA-256 of the bundled ffmpeg.exe
+    86d179186d159d9de748c0e004eaf6730ffc15c738b3604ff0943ce6decbd540
+
+FFmpeg for source-only installations
+
+The tested alternative is the unmodified Windows x64 static FFmpeg 9.1
 Essentials build from Gyan Doshi. The build includes libx264 and is
 licensed under GPLv3. See FFmpeg-LICENSE.txt.
 

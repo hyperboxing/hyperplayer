@@ -70,7 +70,9 @@ Each load scans up to ten minutes of decoded audio in the background. Playback w
 
 Click **MP4 Export** and choose a destination. The export uses the current module's normalization gain and renders one playthrough from the beginning with the tracker UI and visualizers at 1920 × 1080 and 30 FPS. The video starts with two seconds of the loaded display and ends with two seconds of the stopped display. Live controls remain available during export. Closing the player cancels an active export.
 
-For MP4 export, extract the Windows x64 FFmpeg Essentials build and place its `bin\ffmpeg.exe` beside `hyperplayer_v1.2.exe`. [FFmpeg 9.1 Essentials downloads](https://github.com/GyanD/codexffmpeg/releases/tag/9.1)
+The Windows ZIP includes `ffmpeg.exe` for MP4 export. Keep it beside `hyperplayer_v1.2.exe` when moving the player. [Bundled FFmpeg source and build instructions](https://github.com/hyperboxing/hyperplayer/releases/download/v1.2/hyperplayer_v1.2_ffmpeg_source.zip)
+
+A source-only build can use the Windows x64 FFmpeg Essentials build. Copy `bin\ffmpeg.exe` from that archive beside the player. [FFmpeg 9.1 Essentials downloads](https://github.com/GyanD/codexffmpeg/releases/tag/9.1)
 
 **What it uses**
 
