@@ -32,9 +32,9 @@ static const HighlightBox g_boxes[31] = {
     {800, 1001, 335, 23}, {800, 1028, 335, 23}, {800, 1055, 335, 23}
 };
 
-static wchar_t g_lastFile[MAX_PATH];
-static SampleListConfig g_config = { 0 };
-static unsigned int g_lastTriggerSerial[4];
+static _Thread_local wchar_t g_lastFile[MAX_PATH];
+static _Thread_local SampleListConfig g_config = { 0 };
+static _Thread_local unsigned int g_lastTriggerSerial[4];
 
 static void reset_highlights(AppState *app)
 {
@@ -104,14 +104,14 @@ static void build_ini_path(wchar_t *path, size_t pathCount)
     path[pathCount - 1] = L'\0';
 }
 
-static void sample_list_usage_trigger_load_config(void)
+static void sample_list_usage_trigger_load_config(const AppState *app)
 {
     wchar_t iniPath[MAX_PATH];
     wchar_t value[64];
     wchar_t *endPtr;
     unsigned int transparencyPercent;
     double fadeValue;
-    ULONGLONG now = GetTickCount64();
+    const ULONGLONG now = app->offlineRendering ? 0 : GetTickCount64();
 
     if (g_config.loaded && (now - g_config.lastLoadTick) < 250) {
         return;
@@ -165,7 +165,7 @@ void sample_list_usage_trigger_update(AppState *app, double dt)
         return;
     }
 
-    sample_list_usage_trigger_load_config();
+    sample_list_usage_trigger_load_config(app);
 
     if (!player_is_loaded(app)) {
         if (g_lastFile[0] != L'\0') {
@@ -213,7 +213,18 @@ void sample_list_usage_trigger_update(AppState *app, double dt)
     }
 }
 
-void sample_list_usage_trigger_draw(AppState *app, HDC hdc)
+int sample_list_usage_trigger_opacity(float alpha)
+{
+    if (!(alpha > 0.0f)) {
+        return -1;
+    }
+    if (alpha >= 1.0f) {
+        return 255;
+    }
+    return (int)(alpha * 255.0f + 0.5f);
+}
+
+bool sample_list_usage_trigger_draw_rows(AppState *app, HDC hdc, uint32_t rows)
 {
     HDC memDC;
     HBITMAP bmp;
@@ -221,14 +232,25 @@ void sample_list_usage_trigger_draw(AppState *app, HDC hdc)
     RECT r;
     BLENDFUNCTION blend;
     unsigned int *pixel;
+    int opacity[31];
 
     if (!app || !hdc) {
-        return;
+        return false;
+    }
+
+    for (int i = 0; i < 31; ++i) {
+        opacity[i] = sample_list_usage_trigger_opacity(app->sampleHighlightAlpha[i]);
+        if (opacity[i] < 0) {
+            rows &= ~(UINT32_C(1) << i);
+        }
+    }
+    if (rows == 0) {
+        return true;
     }
 
     memDC = CreateCompatibleDC(hdc);
     if (!memDC) {
-        return;
+        return false;
     }
 
     {
@@ -246,7 +268,7 @@ void sample_list_usage_trigger_draw(AppState *app, HDC hdc)
 
     if (!bmp) {
         DeleteDC(memDC);
-        return;
+        return false;
     }
 
     oldBmp = (HBITMAP)SelectObject(memDC, bmp);
@@ -265,22 +287,13 @@ void sample_list_usage_trigger_draw(AppState *app, HDC hdc)
     blend.BlendFlags = 0;
     blend.AlphaFormat = 0;
 
+    bool drawn = true;
     for (int i = 0; i < 31; ++i) {
-        float alpha = app->sampleHighlightAlpha[i];
-
-        if (alpha > 0.0f) {
-            int alphaByte = (int)(alpha * 255.0f + 0.5f);
+        if (rows & (UINT32_C(1) << i)) {
             const HighlightBox *box = &g_boxes[i];
+            blend.SourceConstantAlpha = (BYTE)opacity[i];
 
-            if (alphaByte < 0) {
-                alphaByte = 0;
-            } else if (alphaByte > 255) {
-                alphaByte = 255;
-            }
-
-            blend.SourceConstantAlpha = (BYTE)alphaByte;
-
-            AlphaBlend(
+            if (!AlphaBlend(
                 hdc,
                 box->x,
                 box->y,
@@ -291,12 +304,19 @@ void sample_list_usage_trigger_draw(AppState *app, HDC hdc)
                 0,
                 1,
                 1,
-                blend
-            );
+                blend)) {
+                drawn = false;
+            }
         }
     }
 
     SelectObject(memDC, oldBmp);
     DeleteObject(bmp);
     DeleteDC(memDC);
+    return drawn;
+}
+
+void sample_list_usage_trigger_draw(AppState *app, HDC hdc)
+{
+    sample_list_usage_trigger_draw_rows(app, hdc, UINT32_C(0x7FFFFFFF));
 }

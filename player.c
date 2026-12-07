@@ -1,6 +1,7 @@
 #include "player.h"
 #include "ui.h"
-#include "pt2play/pt2play.h"
+#include "offline_decode.h"
+#include "pt2play\pt2play.h"
 
 #include <windows.h>
 #include <mmsystem.h>
@@ -11,7 +12,6 @@
 #include <string.h>
 #include <wchar.h>
 
-#define PLAYER_SAMPLE_RATE 44100
 #define PLAYER_BUFFER_FRAMES 1024
 #define PLAYER_POOL_SIZE 8
 #define SAMPLE_PREVIEW_WIDTH 555
@@ -26,6 +26,18 @@ typedef struct AudioBuffer
 	uint64_t absoluteStart;
 	PT2PlaySnapshot snapshot;
 } AudioBuffer;
+
+struct PlayerTrack
+{
+	uint8_t *bytes;
+	size_t size;
+	wchar_t path[MAX_PATH], name[260];
+	uint8_t separation;
+	float gain;
+	HANDLE scanThread, cancelScan;
+	LONG references, consumers;
+	PlayerTrack *nextScan;
+};
 
 struct PlayerState
 {
@@ -43,6 +55,10 @@ struct PlayerState
 	uint64_t totalHistorySamplesWritten;
 
 	bool engineReady, moduleLoaded, isPaused, isStopped, loopEnabled, audioReady, hasPlayedSinceLoad;
+	bool offline, pendingPlay;
+	float gain;
+	PlayerTrack *track, *scans;
+	uint8_t separation;
 	int numOrders, currentOrder, currentPattern, currentRow, bpm, speed;
 	PT2PlaySnapshot audibleSnapshot;
 	uint32_t lastTriggerSerial[4];
@@ -139,6 +155,120 @@ static bool read_file_bytes(const wchar_t *path, uint8_t **outBytes, size_t *out
 	}
 	*outBytes = bytes;
 	*outSize = readCount;
+	return true;
+}
+
+static void release_track_reference(PlayerTrack *track)
+{
+	if (InterlockedDecrement(&track->references) == 0)
+	{
+		if (track->scanThread != NULL) CloseHandle(track->scanThread);
+		if (track->cancelScan != NULL) CloseHandle(track->cancelScan);
+		free(track->bytes);
+		free(track);
+	}
+}
+
+void player_track_release(PlayerTrack *track)
+{
+	if (track == NULL)
+		return;
+	if (InterlockedDecrement(&track->consumers) == 0)
+		SetEvent(track->cancelScan);
+	release_track_reference(track);
+}
+
+PlayerTrack *player_get_track(const AppState *app)
+{
+	PlayerTrack *track = player_is_loaded(app) ? app->player->track : NULL;
+	if (track != NULL)
+	{
+		InterlockedIncrement(&track->references);
+		InterlockedIncrement(&track->consumers);
+	}
+	return track;
+}
+
+static bool scan_cancelled(void *context)
+{
+	const PlayerTrack *track = context;
+	return WaitForSingleObject(track->cancelScan, 0) == WAIT_OBJECT_0;
+}
+
+static DWORD WINAPI scan_track(void *context)
+{
+	PlayerTrack *track = context;
+	float gain = 1.0f;
+	if (offline_scan_gain(track->bytes, track->size, PLAYER_SAMPLE_RATE,
+		track->separation, scan_cancelled, track, &gain))
+		track->gain = gain;
+	return 0;
+}
+
+static void reap_scans(PlayerState *player, bool closing)
+{
+	if (closing)
+		for (PlayerTrack *track = player->scans; track != NULL; track = track->nextScan)
+			SetEvent(track->cancelScan);
+
+	PlayerTrack **link = &player->scans;
+	while (*link != NULL)
+	{
+		PlayerTrack *track = *link;
+		if (WaitForSingleObject(track->scanThread, closing ? INFINITE : 0) == WAIT_OBJECT_0)
+		{
+			*link = track->nextScan;
+			release_track_reference(track);
+		}
+		else
+			link = &track->nextScan;
+	}
+}
+
+static PlayerTrack *start_scan(PlayerState *player, uint8_t *bytes, size_t size,
+	const wchar_t *path, const wchar_t *name)
+{
+	PlayerTrack *track = calloc(1, sizeof(*track));
+	if (track == NULL)
+	{
+		free(bytes);
+		return NULL;
+	}
+	track->bytes = bytes;
+	track->size = size;
+	track->separation = player->separation;
+	track->gain = 1.0f;
+	track->references = 1;
+	copy_wstr(track->path, MAX_PATH, path);
+	copy_wstr(track->name, 260, name);
+	track->cancelScan = CreateEventW(NULL, TRUE, FALSE, NULL);
+	if (track->cancelScan != NULL)
+		track->scanThread = CreateThread(NULL, 0, scan_track, track, 0, NULL);
+	if (track->scanThread == NULL)
+	{
+		release_track_reference(track);
+		return NULL;
+	}
+	track->references++;
+	track->consumers = 1;
+	track->nextScan = player->scans;
+	player->scans = track;
+	return track;
+}
+
+bool player_track_wait_for_gain(PlayerTrack *track, HANDLE cancelEvent, float *gain)
+{
+	if (track == NULL || gain == NULL)
+		return false;
+	if (cancelEvent != NULL)
+	{
+		HANDLE events[] = { cancelEvent, track->scanThread };
+		if (WaitForMultipleObjects(2, events, FALSE, INFINITE) != WAIT_OBJECT_0 + 1)
+			return false;
+	}
+	else if (WaitForSingleObject(track->scanThread, 0) != WAIT_OBJECT_0)
+		return false;
+	*gain = track->gain;
 	return true;
 }
 
@@ -297,7 +427,9 @@ static void reset_audio_queue(PlayerState *player)
 
 static uint64_t get_played_frames(PlayerState *player)
 {
-	if (player == NULL || player->waveOut == NULL)
+	if (player->offline)
+		return player->totalHistorySamplesWritten;
+	if (player->waveOut == NULL)
 		return 0;
 	MMTIME time;
 	memset(&time, 0, sizeof(time));
@@ -320,6 +452,18 @@ static bool any_buffer_busy(const PlayerState *player)
 	return false;
 }
 
+static void record_pcm(PlayerState *player, const int16_t *samples, int frames)
+{
+	for (int i = 0; i < frames; i++)
+	{
+		const float mono = (samples[i * 2] + samples[i * 2 + 1]) / 65536.0f;
+		player->historyMono[player->historyWriteIndex++] = mono;
+		if (player->historyWriteIndex >= AUDIO_HISTORY_SIZE)
+			player->historyWriteIndex = 0;
+		player->totalHistorySamplesWritten++;
+	}
+}
+
 static bool queue_buffer(PlayerState *player, int index)
 {
 	AudioBuffer *buffer = &player->buffers[index];
@@ -330,20 +474,8 @@ static bool queue_buffer(PlayerState *player, int index)
 	buffer->absoluteStart = player->totalHistorySamplesWritten;
 	pt2play_get_snapshot(&buffer->snapshot);
 	pt2play_render(buffer->samples, player->bufferFrames);
-
-	double levelSum = 0.0;
-	for (int i = 0; i < player->bufferFrames; i++)
-	{
-		const float left = buffer->samples[i * 2] / 32768.0f;
-		const float right = buffer->samples[i * 2 + 1] / 32768.0f;
-		const float mono = (left + right) * 0.5f;
-		player->historyMono[player->historyWriteIndex++] = mono;
-		if (player->historyWriteIndex >= AUDIO_HISTORY_SIZE)
-			player->historyWriteIndex = 0;
-		player->totalHistorySamplesWritten++;
-		levelSum += fabsf(mono);
-	}
-	player->recentOutputLevel = (float)(levelSum / player->bufferFrames);
+	offline_apply_gain(buffer->samples, player->bufferFrames, player->gain);
+	record_pcm(player, buffer->samples, player->bufferFrames);
 
 	buffer->header.dwBufferLength = player->bufferFrames * 2 * sizeof(int16_t);
 	if (waveOutWrite(player->waveOut, &buffer->header, sizeof(buffer->header)) != MMSYSERR_NOERROR)
@@ -402,51 +534,64 @@ static void advance_snapshot_scope_positions(PlayerState *player, PT2PlaySnapsho
 	}
 }
 
-static void update_audible_snapshot(PlayerState *player, double dt)
+static void sync_song_position(PlayerState *player)
 {
-	for (int i = 0; i < 4; i++)
-	{
-		player->scopeHold[i] -= dt;
-		if (player->scopeHold[i] < 0.0)
-			player->scopeHold[i] = 0.0;
-	}
-
-	if (player->isStopped || player->isPaused || !any_buffer_busy(player))
-		return;
-	const uint64_t played = get_played_frames(player);
-	const AudioBuffer *buffer = find_audible_buffer(player, played);
-	if (buffer == NULL)
-		return;
-	player->audibleSnapshot = buffer->snapshot;
-	uint64_t offset = played > buffer->absoluteStart ? played - buffer->absoluteStart : 0;
-	if (offset > (uint64_t)player->bufferFrames)
-		offset = player->bufferFrames;
-	advance_snapshot_scope_positions(player, &player->audibleSnapshot, offset);
-
 	player->currentOrder = player->audibleSnapshot.order;
 	player->currentPattern = player->audibleSnapshot.pattern;
 	player->currentRow = player->audibleSnapshot.row;
 	player->speed = player->audibleSnapshot.speed;
 	player->bpm = player->audibleSnapshot.bpm;
+}
+
+static void update_scope_holds(PlayerState *player, double elapsed)
+{
 	for (int i = 0; i < 4; i++)
 	{
 		const uint32_t serial = player->audibleSnapshot.channels[i].triggerSerial;
-		if (serial != player->lastTriggerSerial[i])
+		if (!player->isPaused && !player->isStopped && serial != player->lastTriggerSerial[i])
 		{
 			player->lastTriggerSerial[i] = serial;
 			player->scopeHold[i] = 0.20;
 		}
+		else
+			player->scopeHold[i] = fmax(0.0, player->scopeHold[i] - elapsed);
 	}
+}
+
+static void update_audible_snapshot(PlayerState *player, double dt)
+{
+	if (!player->isStopped && !player->isPaused && any_buffer_busy(player))
+	{
+		const uint64_t played = get_played_frames(player);
+		const AudioBuffer *buffer = find_audible_buffer(player, played);
+		if (buffer != NULL)
+		{
+			player->audibleSnapshot = buffer->snapshot;
+			uint64_t offset = played > buffer->absoluteStart ? played - buffer->absoluteStart : 0;
+			if (offset > (uint64_t)player->bufferFrames)
+				offset = player->bufferFrames;
+			advance_snapshot_scope_positions(player, &player->audibleSnapshot, offset);
+			sync_song_position(player);
+		}
+	}
+	update_scope_holds(player, dt);
 }
 
 static void set_snapshot_from_engine(PlayerState *player)
 {
 	pt2play_get_snapshot(&player->audibleSnapshot);
-	player->currentOrder = player->audibleSnapshot.order;
-	player->currentPattern = player->audibleSnapshot.pattern;
-	player->currentRow = player->audibleSnapshot.row;
-	player->speed = player->audibleSnapshot.speed;
-	player->bpm = player->audibleSnapshot.bpm;
+	sync_song_position(player);
+}
+
+static void update_output_level(PlayerState *player)
+{
+	uint64_t played = get_played_frames(player);
+	if (played > player->totalHistorySamplesWritten) played = player->totalHistorySamplesWritten;
+	const int count = played > 512 ? 512 : (int)played;
+	double sum = 0.0;
+	for (int i = 0; i < count; i++)
+		sum += fabsf(player->historyMono[(played - (uint64_t)count + (uint64_t)i) % AUDIO_HISTORY_SIZE]);
+	player->recentOutputLevel = count > 0 ? (float)(sum / count) : 0.0f;
 }
 
 static void update_status(AppState *app)
@@ -474,10 +619,12 @@ bool player_init(AppState *app)
 	player->sampleRate = PLAYER_SAMPLE_RATE;
 	player->bufferFrames = PLAYER_BUFFER_FRAMES;
 	player->poolSize = PLAYER_POOL_SIZE;
+	player->gain = 1.0f;
 	int separation = app->config.stereoSeparation;
 	if (separation < 0) separation = 0;
 	if (separation > 100) separation = 100;
-	player->engineReady = pt2play_init(PLAYER_SAMPLE_RATE, (uint8_t)separation);
+	player->separation = (uint8_t)separation;
+	player->engineReady = pt2play_init(PLAYER_SAMPLE_RATE, player->separation);
 	app->player = player;
 	if (!create_audio_output(player))
 		close_audio_output(player);
@@ -489,6 +636,8 @@ void player_shutdown(AppState *app)
 	if (app == NULL || app->player == NULL)
 		return;
 	PlayerState *player = app->player;
+	player_track_release(player->track);
+	reap_scans(player, true);
 	reset_audio_queue(player);
 	close_audio_output(player);
 	clear_sample_data(player);
@@ -666,42 +815,9 @@ bool player_get_sample_values(const AppState *app, int index1, const float **val
 	return true;
 }
 
-bool player_load_module(AppState *app, const wchar_t *path, const wchar_t *displayName)
+static void set_loaded_state(AppState *app, const wchar_t *path, const wchar_t *displayName)
 {
-	if (app == NULL || app->player == NULL || path == NULL || displayName == NULL)
-		return false;
 	PlayerState *player = app->player;
-	uint8_t *bytes;
-	size_t size;
-	if (!read_file_bytes(path, &bytes, &size))
-	{
-		app_set_status(app, L"Could not open file: %ls", displayName);
-		return false;
-	}
-
-	reset_audio_queue(player);
-	reset_audio_history(player);
-	pt2play_unload();
-	player->moduleLoaded = false;
-	char error[256];
-	const bool loaded = pt2play_load(bytes, size, error, sizeof(error));
-	free(bytes);
-	if (!loaded)
-	{
-		wchar_t wideError[256];
-		ansi_to_wide(error, wideError, 256);
-		app_set_status(app, L"ProTracker MOD load failed: %ls", wideError);
-		player->moduleLoaded = false;
-		clear_sample_data(player);
-		return false;
-	}
-
-	if (!cache_module_samples(player))
-	{
-		pt2play_unload();
-		app_set_status(app, L"Not enough memory for sample display data.");
-		return false;
-	}
 	copy_wstr(player->currentFile, MAX_PATH, path);
 	copy_wstr(player->currentName, 260, displayName);
 	ansi_to_wide(pt2play_get_title(), player->title, 260);
@@ -718,7 +834,62 @@ bool player_load_module(AppState *app, const wchar_t *path, const wchar_t *displ
 	app->selectedSampleIndex = 0;
 	app->sampleDisplayCurrentSlot = 0;
 	app->sampleDisplayTimer = 0.0;
+	memset(app->sampleHighlightAlpha, 0, sizeof(app->sampleHighlightAlpha));
 	update_status(app);
+}
+
+bool player_load_module(AppState *app, const wchar_t *path, const wchar_t *displayName)
+{
+	if (app == NULL || app->player == NULL || path == NULL || displayName == NULL)
+		return false;
+	PlayerState *player = app->player;
+	uint8_t *bytes;
+	size_t size;
+	if (!read_file_bytes(path, &bytes, &size))
+	{
+		app_set_status(app, L"Could not open file: %ls", displayName);
+		return false;
+	}
+
+	reset_audio_queue(player);
+	reset_audio_history(player);
+	player_track_release(player->track);
+	player->track = NULL;
+	player->pendingPlay = false;
+	player->gain = 1.0f;
+	pt2play_unload();
+	player->moduleLoaded = false;
+	player->isPaused = false;
+	player->isStopped = true;
+	char error[256];
+	const bool loaded = pt2play_load(bytes, size, error, sizeof(error));
+	if (!loaded)
+	{
+		free(bytes);
+		wchar_t wideError[256];
+		ansi_to_wide(error, wideError, 256);
+		app_set_status(app, L"ProTracker MOD load failed: %ls", wideError);
+		player->moduleLoaded = false;
+		clear_sample_data(player);
+		return false;
+	}
+
+	if (!cache_module_samples(player))
+	{
+		free(bytes);
+		pt2play_unload();
+		app_set_status(app, L"Not enough memory for sample display data.");
+		return false;
+	}
+	player->track = start_scan(player, bytes, size, path, displayName);
+	if (player->track == NULL)
+	{
+		pt2play_unload();
+		clear_sample_data(player);
+		app_set_status(app, L"Could not load %ls", displayName);
+		return false;
+	}
+	set_loaded_state(app, path, displayName);
 	return true;
 }
 
@@ -737,6 +908,12 @@ void player_play(AppState *app)
 		app_set_status(app, L"Audio output init failed.");
 		return;
 	}
+	if (!player_track_wait_for_gain(player->track, NULL, &player->gain))
+	{
+		player->pendingPlay = true;
+		return;
+	}
+	player->pendingPlay = false;
 
 	if (player->isPaused && any_buffer_busy(player))
 	{
@@ -782,6 +959,7 @@ void player_stop(AppState *app)
 	if (app == NULL || app->player == NULL || !app->player->moduleLoaded)
 		return;
 	PlayerState *player = app->player;
+	player->pendingPlay = false;
 	reset_audio_queue(player);
 	reset_audio_history(player);
 	pt2play_set_order(0);
@@ -837,9 +1015,14 @@ bool player_restart_current_order(AppState *app)
 
 void player_update(AppState *app, double dt)
 {
-	if (app == NULL || app->player == NULL || !app->player->moduleLoaded)
+	if (app == NULL || app->player == NULL)
 		return;
 	PlayerState *player = app->player;
+	reap_scans(player, false);
+	if (!player->moduleLoaded)
+		return;
+	if (player->pendingPlay && player_track_wait_for_gain(player->track, NULL, &player->gain))
+		player_play(app);
 	if (!player->isPaused && !player->isStopped && player->audioReady)
 	{
 		for (int i = 0; i < player->poolSize; i++)
@@ -853,16 +1036,66 @@ void player_update(AppState *app, double dt)
 	if (player->isPaused || player->isStopped)
 		player->recentOutputLevel = 0.0f;
 	else
-	{
-		uint64_t played = get_played_frames(player);
-		if (played > player->totalHistorySamplesWritten) played = player->totalHistorySamplesWritten;
-		const int count = played > 512 ? 512 : (int)played;
-		double sum = 0.0;
-		for (int i = 0; i < count; i++)
-			sum += fabsf(player->historyMono[(played - (uint64_t)count + (uint64_t)i) % AUDIO_HISTORY_SIZE]);
-		player->recentOutputLevel = count > 0 ? (float)(sum / count) : 0.0f;
-	}
+		update_output_level(player);
 	update_status(app);
+}
+
+bool player_offline_init(AppState *app, const PlayerTrack *track, float gain)
+{
+	PlayerState *player = calloc(1, sizeof(*player));
+	if (player == NULL)
+		return false;
+	app->player = player;
+	player->offline = true;
+	player->sampleRate = PLAYER_SAMPLE_RATE;
+	player->gain = gain;
+	player->engineReady = pt2play_init(PLAYER_SAMPLE_RATE, track->separation);
+	if (!player->engineReady || !pt2play_load(track->bytes, track->size, NULL, 0) ||
+		!cache_module_samples(player))
+	{
+		player_shutdown(app);
+		return false;
+	}
+	set_loaded_state(app, track->path, track->name);
+	return true;
+}
+
+bool player_offline_start(AppState *app)
+{
+	PlayerState *player = app->player;
+	if (!pt2play_start_once())
+		return false;
+	player->isStopped = false;
+	player->hasPlayedSinceLoad = true;
+	set_snapshot_from_engine(player);
+	update_scope_holds(player, 0.0);
+	update_status(app);
+	return true;
+}
+
+int player_offline_render(AppState *app, int16_t *samples, int frames)
+{
+	PlayerState *player = app->player;
+	const int count = pt2play_render_once(samples, frames);
+	if (count > 0)
+	{
+		offline_apply_gain(samples, count, player->gain);
+		record_pcm(player, samples, count);
+		set_snapshot_from_engine(player);
+		update_scope_holds(player, (double)count / player->sampleRate);
+		update_output_level(player);
+	}
+	return count;
+}
+
+bool player_offline_finished(const AppState *app)
+{
+	return app->player != NULL && pt2play_is_finished();
+}
+
+void player_offline_stop(AppState *app)
+{
+	player_stop(app);
 }
 
 void player_draw_songinfo(AppState *app, HDC hdc)

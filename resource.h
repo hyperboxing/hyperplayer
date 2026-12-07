@@ -1,6 +1,8 @@
 #ifndef RESOURCE_H
 #define RESOURCE_H
 
+#define HYPERPLAYER_DISPLAY_VERSION L"v1.2"
+
 #define IDI_APP_ICON 101
 
 #define IDR_BACKGROUND_PNG       101

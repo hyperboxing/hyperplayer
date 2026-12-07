@@ -24,19 +24,19 @@ typedef struct SpectrumAnalyzerConfig {
     COLORREF barColor;
 } SpectrumAnalyzerConfig;
 
-static double *g_window = NULL;
-static double *g_real = NULL;
-static double *g_imag = NULL;
-static double *g_mags = NULL;
-static float *g_mono = NULL;
-static float *g_bars = NULL;
-static int *g_bandEdges = NULL;
-static double *g_bandEQ = NULL;
-static bool g_initialized = false;
-static bool g_configLoaded = false;
-static int g_sampleRate = 44100;
+static _Thread_local double *g_window = NULL;
+static _Thread_local double *g_real = NULL;
+static _Thread_local double *g_imag = NULL;
+static _Thread_local double *g_mags = NULL;
+static _Thread_local float *g_mono = NULL;
+static _Thread_local float *g_bars = NULL;
+static _Thread_local int *g_bandEdges = NULL;
+static _Thread_local double *g_bandEQ = NULL;
+static _Thread_local bool g_initialized = false;
+static _Thread_local bool g_configLoaded = false;
+static const int g_sampleRate = 44100;
 
-static SpectrumAnalyzerConfig g_cfg = {
+static _Thread_local SpectrumAnalyzerConfig g_cfg = {
     1024,
     37,
     80.0,
@@ -317,6 +317,12 @@ static void release_tables(void)
     g_bars = NULL;
     g_bandEdges = NULL;
     g_bandEQ = NULL;
+}
+
+void spectrumanalyzer_release(void)
+{
+    release_tables();
+    g_initialized = false;
 }
 
 static bool allocate_tables(void)

@@ -47,6 +47,7 @@ typedef struct DirectoryListing {
 } DirectoryListing;
 
 typedef struct PlayerState PlayerState;
+struct Mp4Export;
 
 typedef struct AppState {
     HINSTANCE instance;
@@ -77,6 +78,7 @@ typedef struct AppState {
     bool backgroundLoaded;
     bool privateFontLoaded;
     bool showFileBrowser;
+    bool offlineRendering;
 
     HANDLE privateFontHandle;
 
@@ -84,6 +86,7 @@ typedef struct AppState {
     FontSet fonts;
     DirectoryListing directory;
     PlayerState *player;
+    struct Mp4Export *mp4Export;
     AppConfig config;
 } AppState;
 

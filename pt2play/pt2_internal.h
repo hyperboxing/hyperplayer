@@ -155,12 +155,17 @@ typedef struct audio_t
 	uint64_t tickTimeFracTab[(MAX_BPM-MIN_BPM)+1];
 } audio_t;
 
-extern module_t *song;
-extern pt2_config_compat_t config;
-extern pt2_editor_compat_t editor;
-extern pt2_ui_compat_t ui;
-extern pt2_cursor_compat_t cursor;
-extern audio_t audio;
+
+extern _Thread_local module_t *song;
+extern _Thread_local pt2_config_compat_t config;
+extern _Thread_local pt2_editor_compat_t editor;
+extern _Thread_local pt2_ui_compat_t ui;
+extern _Thread_local pt2_cursor_compat_t cursor;
+extern _Thread_local audio_t audio;
+
+extern _Thread_local bool replayOnceFinished, replayOnceFailed;
+bool replayStartOnce(void);
+void replayResetOnce(void);
 
 extern const uint8_t vibratoTable[32];
 extern const int16_t periodTable[(37*16)+15];

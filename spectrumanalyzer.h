@@ -5,5 +5,6 @@
 
 void spectrumanalyzer_update(AppState *app, double dt);
 void spectrumanalyzer_draw(AppState *app, HDC hdc);
+void spectrumanalyzer_release(void);
 
 #endif

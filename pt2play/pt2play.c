@@ -42,21 +42,21 @@ typedef struct visualVoice_t
 	uint32_t triggerSerial;
 } visualVoice_t;
 
-module_t *song;
-pt2_config_compat_t config;
-pt2_editor_compat_t editor;
-pt2_ui_compat_t ui;
-pt2_cursor_compat_t cursor;
-audio_t audio;
+_Thread_local module_t *song;
+_Thread_local pt2_config_compat_t config;
+_Thread_local pt2_editor_compat_t editor;
+_Thread_local pt2_ui_compat_t ui;
+_Thread_local pt2_cursor_compat_t cursor;
+_Thread_local audio_t audio;
 
-static visualVoice_t visuals[PAULA_VOICES];
-static uint32_t outputRate;
-static uint8_t stereoSeparation;
-static float sideFactor;
-static uint32_t randSeed;
-static float prngStateL, prngStateR;
-static float mixBufferL[PT2_RENDER_CHUNK * 2];
-static float mixBufferR[PT2_RENDER_CHUNK * 2];
+static _Thread_local visualVoice_t visuals[PAULA_VOICES];
+static _Thread_local uint32_t outputRate;
+static _Thread_local uint8_t stereoSeparation;
+static _Thread_local float sideFactor;
+static _Thread_local uint32_t randSeed;
+static _Thread_local float prngStateL, prngStateR;
+static _Thread_local float mixBufferL[PT2_RENDER_CHUNK * 2];
+static _Thread_local float mixBufferR[PT2_RENDER_CHUNK * 2];
 
 static void set_error(char *text, size_t textSize, const char *message)
 {
@@ -533,6 +533,14 @@ static void generate_bpm_table(void)
 	}
 }
 
+static void reset_mixer(void)
+{
+	paulaSetup(outputRate * 2.0, MODEL_A1200);
+	clearDownsample2xStates();
+	resetAudioDither();
+	setLEDFilter(false);
+}
+
 bool pt2play_init(uint32_t rate, uint8_t separation)
 {
 	if (rate < 32000)
@@ -554,11 +562,8 @@ bool pt2play_init(uint32_t rate, uint8_t separation)
 	outputRate = rate;
 
 	generate_bpm_table();
-	paulaSetup(rate * 2.0, MODEL_A1200);
-	clearDownsample2xStates();
-	resetAudioDither();
+	reset_mixer();
 	pt2play_set_stereo_separation(separation);
-	setLEDFilter(false);
 
 	audio.samplesPerTickInt = audio.samplesPerTickIntTab[125 - MIN_BPM];
 	audio.samplesPerTickFrac = audio.samplesPerTickFracTab[125 - MIN_BPM];
@@ -606,13 +611,13 @@ bool pt2play_load(const uint8_t *data, size_t size, char *errorText, size_t erro
 	modSetSpeed(6);
 	modSetTempo(song->header.initialTempo, false);
 	memset(visuals, 0, sizeof(visuals));
-	clearDownsample2xStates();
-	resetAudioDither();
+	reset_mixer();
 	return true;
 }
 
 void pt2play_unload(void)
 {
+	replayResetOnce();
 	if (song != NULL)
 	{
 		modStop();
@@ -647,7 +652,7 @@ int pt2play_get_order_pattern(int order)
 
 const PT2PlayCell *pt2play_get_cell(int pattern, int row, int channel)
 {
-	static PT2PlayCell cell;
+	static _Thread_local PT2PlayCell cell;
 	if (!pt2play_is_loaded() || pattern < 0 || pattern >= MAX_PATTERNS ||
 		row < 0 || row >= MOD_ROWS || channel < 0 || channel >= PAULA_VOICES)
 	{
@@ -684,6 +689,7 @@ void pt2play_start(int order, int row)
 {
 	if (!pt2play_is_loaded())
 		return;
+	replayResetOnce();
 	order = CLAMP(order, 0, song->header.songLength - 1);
 	row = CLAMP(row, 0, MOD_ROWS - 1);
 	editor.playMode = PLAY_MODE_NORMAL;
@@ -695,6 +701,7 @@ void pt2play_stop(void)
 {
 	if (!pt2play_is_loaded())
 		return;
+	replayResetOnce();
 	modStop();
 	editor.currMode = MODE_IDLE;
 	memset(visuals, 0, sizeof(visuals));
@@ -710,32 +717,55 @@ bool pt2play_set_order(int order)
 	return true;
 }
 
-void pt2play_render(int16_t *stereoOutput, int32_t frames)
+static void prepare_tick(void)
+{
+	if (audio.tickSampleCounter > 0 || replayOnceFinished || replayOnceFailed)
+		return;
+
+	if (editor.songPlaying)
+		tickReplayer();
+
+	audio.tickSampleCounter = (int32_t)audio.samplesPerTickInt;
+	audio.tickSampleCounterFrac += audio.samplesPerTickFrac;
+	if (audio.tickSampleCounterFrac >= BPM_FRAC_SCALE)
+	{
+		audio.tickSampleCounterFrac &= BPM_FRAC_MASK;
+		audio.tickSampleCounter++;
+	}
+}
+
+bool pt2play_start_once(void)
+{
+	if (!pt2play_is_loaded())
+		return false;
+	pt2play_start(0, 0);
+	if (!replayStartOnce())
+		return false;
+	prepare_tick();
+	return !replayOnceFailed;
+}
+
+bool pt2play_is_finished(void)
+{
+	return replayOnceFinished;
+}
+
+static int32_t render_frames(int16_t *stereoOutput, int32_t frames)
 {
 	if (stereoOutput == NULL || frames <= 0)
-		return;
+		return 0;
 	if (!pt2play_is_loaded())
 	{
 		memset(stereoOutput, 0, (size_t)frames * 2 * sizeof(int16_t));
-		return;
+		return frames;
 	}
 
 	int32_t framesLeft = frames;
 	while (framesLeft > 0)
 	{
-		if (audio.tickSampleCounter <= 0)
-		{
-			if (editor.songPlaying)
-				tickReplayer();
-
-			audio.tickSampleCounter = (int32_t)audio.samplesPerTickInt;
-			audio.tickSampleCounterFrac += audio.samplesPerTickFrac;
-			if (audio.tickSampleCounterFrac >= BPM_FRAC_SCALE)
-			{
-				audio.tickSampleCounterFrac &= BPM_FRAC_MASK;
-				audio.tickSampleCounter++;
-			}
-		}
+		prepare_tick();
+		if (replayOnceFinished || replayOnceFailed)
+			break;
 
 		int32_t count = framesLeft;
 		if (count > PT2_RENDER_CHUNK)
@@ -750,6 +780,20 @@ void pt2play_render(int16_t *stereoOutput, int32_t frames)
 		framesLeft -= count;
 		audio.tickSampleCounter -= count;
 	}
+	return frames - framesLeft;
+}
+
+void pt2play_render(int16_t *stereoOutput, int32_t frames)
+{
+	render_frames(stereoOutput, frames);
+}
+
+int32_t pt2play_render_once(int16_t *stereoOutput, int32_t frames)
+{
+	const int32_t rendered = render_frames(stereoOutput, frames);
+
+	prepare_tick();
+	return replayOnceFailed ? -1 : rendered;
 }
 
 void pt2play_get_snapshot(PT2PlaySnapshot *snapshot)

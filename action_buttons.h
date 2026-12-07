@@ -5,5 +5,6 @@
 #include <stdbool.h>
 
 bool action_buttons_mouse_down(AppState *app, int x, int y);
+void action_buttons_draw_export(const AppState *app, HDC hdc, bool exportActive);
 
 #endif

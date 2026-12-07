@@ -4,6 +4,11 @@
 #include "app.h"
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+
+#define PLAYER_SAMPLE_RATE 44100
+
+typedef struct PlayerTrack PlayerTrack;
 
 typedef struct SamplePreviewPoint {
     float minValue;
@@ -65,5 +70,14 @@ void player_stop(AppState *app);
 bool player_jump_to_order(AppState *app, int step);
 bool player_restart_current_order(AppState *app);
 void player_update(AppState *app, double dt);
+
+PlayerTrack *player_get_track(const AppState *app);
+void player_track_release(PlayerTrack *track);
+bool player_track_wait_for_gain(PlayerTrack *track, HANDLE cancelEvent, float *gain);
+bool player_offline_init(AppState *app, const PlayerTrack *track, float gain);
+bool player_offline_start(AppState *app);
+int player_offline_render(AppState *app, int16_t *samples, int frames);
+bool player_offline_finished(const AppState *app);
+void player_offline_stop(AppState *app);
 
 #endif

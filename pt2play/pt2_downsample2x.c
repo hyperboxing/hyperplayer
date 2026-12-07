@@ -43,110 +43,69 @@
 
 
 
-static float t01_L,t02_L,t03_L,t04_L,t05_L,t06_L,t07_L,t08_L,t09_L,t10_L,t11_L,t12_L,t13_L,t14_L;
-static float t15_L,t16_L,t17_L,t18_L,t19_L,t20_L,t21_L,t22_L,t23_L,t24_L,t25_L,t26_L,t27_L,t28_L,t29_L;
-static float t01_R,t02_R,t03_R,t04_R,t05_R,t06_R,t07_R,t08_R,t09_R,t10_R,t11_R,t12_R,t13_R,t14_R;
-static float t15_R,t16_R,t17_R,t18_R,t19_R,t20_R,t21_R,t22_R,t23_R,t24_R,t25_R,t26_R,t27_R,t28_R,t29_R;
+
+static _Thread_local float delayL[29], delayR[29];
 
 void clearDownsample2xStates(void)
 {
-	t01_L=t02_L=t03_L=t04_L=t05_L=t06_L=t07_L=t08_L=t09_L=t10_L=t11_L=t12_L=t13_L=t14_L=
-	t15_L=t16_L=t17_L=t18_L=t19_L=t20_L=t21_L=t22_L=t23_L=t24_L=t25_L=t26_L=t27_L=t28_L=t29_L = 0.0f;
+	for (int i = 0; i < 29; i++)
+		delayL[i] = delayR[i] = 0.0f;
+}
 
-	t01_R=t02_R=t03_R=t04_R=t05_R=t06_R=t07_R=t08_R=t09_R=t10_R=t11_R=t12_R=t13_R=t14_R=
-	t15_R=t16_R=t17_R=t18_R=t19_R=t20_R=t21_R=t22_R=t23_R=t24_R=t25_R=t26_R=t27_R=t28_R=t29_R = 0.0f;
+static inline float downsample2x(float *t, float sample1, float sample2)
+{
+	const float x00 = sample2 * C00, x01 = sample1 * C01;
+	const float x03 = sample1 * C03, x05 = sample1 * C05;
+	const float x07 = sample1 * C07, x09 = sample1 * C09;
+	const float x11 = sample1 * C11, x13 = sample1 * C13;
+	const float x15 = sample1 * C15, x17 = sample1 * C17;
+	const float x19 = sample1 * C19, x21 = sample1 * C21;
+	const float x23 = sample1 * C23, x25 = sample1 * C25;
+	const float x27 = sample1 * C27, x29 = sample1 * C29;
+
+	const float out = t[28] + x29;
+
+	t[28] = t[27] + x27;
+	t[27] = t[26] + x25;
+	t[26] = t[25] + x23;
+	t[25] = t[24] + x21;
+	t[24] = t[23] + x19;
+	t[23] = t[22] + x17;
+	t[22] = t[21] + x15;
+	t[21] = t[20] + x13;
+	t[20] = t[19] + x11;
+	t[19] = t[18] + x09;
+	t[18] = t[17] + x07;
+	t[17] = t[16] + x05;
+	t[16] = t[15] + x03;
+	t[15] = t[14] + x01;
+	t[14] = t[13] + x01 + x00;
+	t[13] = t[12] + x03;
+	t[12] = t[11] + x05;
+	t[11] = t[10] + x07;
+	t[10] = t[9] + x09;
+	t[9] = t[8] + x11;
+	t[8] = t[7] + x13;
+	t[7] = t[6] + x15;
+	t[6] = t[5] + x17;
+	t[5] = t[4] + x19;
+	t[4] = t[3] + x21;
+	t[3] = t[2] + x23;
+	t[2] = t[1] + x25;
+	t[1] = t[0] + x27;
+	t[0] =         x29;
+
+	return out;
 }
 
 float downsample2x_L(float sample1, float sample2)
 {
-	const float x00 = sample2 * C00, x01 = sample1 * C01;
-	const float x03 = sample1 * C03, x05 = sample1 * C05;
-	const float x07 = sample1 * C07, x09 = sample1 * C09;
-	const float x11 = sample1 * C11, x13 = sample1 * C13;
-	const float x15 = sample1 * C15, x17 = sample1 * C17;
-	const float x19 = sample1 * C19, x21 = sample1 * C21;
-	const float x23 = sample1 * C23, x25 = sample1 * C25;
-	const float x27 = sample1 * C27, x29 = sample1 * C29;
-
-	const float out = t29_L + x29;
-
-	t29_L = t28_L + x27;
-	t28_L = t27_L + x25;
-	t27_L = t26_L + x23;
-	t26_L = t25_L + x21;
-	t25_L = t24_L + x19;
-	t24_L = t23_L + x17;
-	t23_L = t22_L + x15;
-	t22_L = t21_L + x13;
-	t21_L = t20_L + x11;
-	t20_L = t19_L + x09;
-	t19_L = t18_L + x07;
-	t18_L = t17_L + x05;
-	t17_L = t16_L + x03;
-	t16_L = t15_L + x01;
-	t15_L = t14_L + x01 + x00;
-	t14_L = t13_L + x03;
-	t13_L = t12_L + x05;
-	t12_L = t11_L + x07;
-	t11_L = t10_L + x09;
-	t10_L = t09_L + x11;
-	t09_L = t08_L + x13;
-	t08_L = t07_L + x15;
-	t07_L = t06_L + x17;
-	t06_L = t05_L + x19;
-	t05_L = t04_L + x21;
-	t04_L = t03_L + x23;
-	t03_L = t02_L + x25;
-	t02_L = t01_L + x27;
-	t01_L =         x29;
-
-	return out;
+	return downsample2x(delayL, sample1, sample2);
 }
 
 float downsample2x_R(float sample1, float sample2)
 {
-	const float x00 = sample2 * C00, x01 = sample1 * C01;
-	const float x03 = sample1 * C03, x05 = sample1 * C05;
-	const float x07 = sample1 * C07, x09 = sample1 * C09;
-	const float x11 = sample1 * C11, x13 = sample1 * C13;
-	const float x15 = sample1 * C15, x17 = sample1 * C17;
-	const float x19 = sample1 * C19, x21 = sample1 * C21;
-	const float x23 = sample1 * C23, x25 = sample1 * C25;
-	const float x27 = sample1 * C27, x29 = sample1 * C29;
-
-	const float out = t29_R + x29;
-
-	t29_R = t28_R + x27;
-	t28_R = t27_R + x25;
-	t27_R = t26_R + x23;
-	t26_R = t25_R + x21;
-	t25_R = t24_R + x19;
-	t24_R = t23_R + x17;
-	t23_R = t22_R + x15;
-	t22_R = t21_R + x13;
-	t21_R = t20_R + x11;
-	t20_R = t19_R + x09;
-	t19_R = t18_R + x07;
-	t18_R = t17_R + x05;
-	t17_R = t16_R + x03;
-	t16_R = t15_R + x01;
-	t15_R = t14_R + x01 + x00;
-	t14_R = t13_R + x03;
-	t13_R = t12_R + x05;
-	t12_R = t11_R + x07;
-	t11_R = t10_R + x09;
-	t10_R = t09_R + x11;
-	t09_R = t08_R + x13;
-	t08_R = t07_R + x15;
-	t07_R = t06_R + x17;
-	t06_R = t05_R + x19;
-	t05_R = t04_R + x21;
-	t04_R = t03_R + x23;
-	t03_R = t02_R + x25;
-	t02_R = t01_R + x27;
-	t01_R =         x29;
-
-	return out;
+	return downsample2x(delayR, sample1, sample2);
 }
 
 

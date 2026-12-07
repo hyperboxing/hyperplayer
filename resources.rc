@@ -7,8 +7,8 @@ IDR_PROTRACKER_TTF      RCDATA "protracker.ttf"
 IDR_MOUSECURSOR_PNG     RCDATA "PT-mousecursor.png"
 
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,2,0,0
+PRODUCTVERSION 1,2,0,0
 FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
 FILEFLAGS 0x1L
@@ -25,11 +25,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "hyperunknown"
             VALUE "FileDescription",  "Hyperplayer MOD Player"
-            VALUE "FileVersion",      "1.0.0.0"
-            VALUE "InternalName",     "hyperplayer_v1"
-            VALUE "OriginalFilename", "hyperplayer_v1.exe"
+            VALUE "FileVersion",      "1.2.0.0"
+            VALUE "InternalName",     "hyperplayer_v1.2"
+            VALUE "OriginalFilename", "hyperplayer_v1.2.exe"
             VALUE "ProductName",      "Hyperplayer"
-            VALUE "ProductVersion",   "1.0.0.0"
+            VALUE "ProductVersion",   "1.2.0.0"
             VALUE "LegalCopyright",   "(C) 2026 hyperunknown"
             VALUE "Comments",         "ProTracker-style MOD player"
         END

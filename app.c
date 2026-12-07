@@ -3,6 +3,7 @@
 #include "directory_listing_win32.h"
 #include "player.h"
 #include "resource.h"
+#include "mp4_export.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -682,6 +683,7 @@ void app_shutdown(AppState *app)
         return;
     }
 
+    mp4_export_shutdown(app);
     directory_listing_shutdown(app);
     player_shutdown(app);
     ui_release_assets(app);

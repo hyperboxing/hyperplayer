@@ -65,10 +65,10 @@ static const VisualizerConfig g_visualizerDefaults = {
     RGB(255, 255, 255)
 };
 
-static VisualizerConfig g_visualizer;
-static bool g_visualizerLoaded = false;
-static wchar_t g_visualizerIniPath[MAX_PATH];
-static bool g_visualizerIniPathReady = false;
+static _Thread_local VisualizerConfig g_visualizer;
+static _Thread_local bool g_visualizerLoaded = false;
+static _Thread_local wchar_t g_visualizerIniPath[MAX_PATH];
+static _Thread_local bool g_visualizerIniPathReady = false;
 
 typedef struct RadialState {
     float mono[FFT_SIZE];
@@ -95,6 +95,14 @@ typedef struct BloomSurface {
     int height;
 } BloomSurface;
 
+typedef struct BloomWork {
+    BloomSurface surface;
+    VisualizerConfig visualizer;
+    RadialState radial;
+    PTP_WORK work;
+    bool pending;
+} BloomWork;
+
 typedef struct StarfieldState {
     float *x;
     float *y;
@@ -109,18 +117,19 @@ typedef struct StarfieldState {
     bool ready;
 } StarfieldState;
 
-static RadialState g_radial;
-static BloomSurface g_bloom = { 0 };
-static StarfieldState g_starfield = { 0 };
-static unsigned int g_star_rng = 0xA341316Cu;
+static _Thread_local RadialState g_radial;
+static _Thread_local BloomSurface g_bloom = { 0 };
+static _Thread_local BloomWork *g_bloomWork;
+static _Thread_local StarfieldState g_starfield = { 0 };
+static _Thread_local unsigned int g_star_rng = 0xA341316Cu;
 
-static double g_window[FFT_SIZE];
-static double g_real[FFT_SIZE];
-static double g_imag[FFT_SIZE];
-static double g_mags[FFT_SIZE / 2];
-static int g_bandEdges[BAND_COUNT + 1];
-static bool g_fftInit = false;
-static int g_sampleRate = 44100;
+static _Thread_local double g_window[FFT_SIZE];
+static _Thread_local double g_real[FFT_SIZE];
+static _Thread_local double g_imag[FFT_SIZE];
+static _Thread_local double g_mags[FFT_SIZE / 2];
+static _Thread_local int g_bandEdges[BAND_COUNT + 1];
+static _Thread_local bool g_fftInit = false;
+static const int g_sampleRate = 44100;
 
 static void visualizer_copy_defaults(void)
 {
@@ -622,8 +631,21 @@ static unsigned int pack_bgra(unsigned int r, unsigned int g, unsigned int b, un
     return ((a & 255u) << 24) | ((r & 255u) << 16) | ((g & 255u) << 8) | (b & 255u);
 }
 
+static bool bloom_join(void)
+{
+    BloomWork *job = g_bloomWork;
+    if (!job || !job->pending) {
+        return false;
+    }
+
+    WaitForThreadpoolWorkCallbacks(job->work, FALSE);
+    job->pending = false;
+    return true;
+}
+
 static void bloom_release(void)
 {
+    bloom_join();
     if (g_bloom.dc) {
         if (g_bloom.oldBitmap) {
             SelectObject(g_bloom.dc, g_bloom.oldBitmap);
@@ -814,6 +836,19 @@ static void buffer_add_soft_line(
     }
 }
 
+typedef struct BloomSum {
+    int r;
+    int g;
+    int b;
+} BloomSum;
+
+static void update_bloom_sum(BloomSum *sum, unsigned int entering, unsigned int leaving)
+{
+    sum->r += (int)((entering >> 16) & 255u) - (int)((leaving >> 16) & 255u);
+    sum->g += (int)((entering >> 8) & 255u) - (int)((leaving >> 8) & 255u);
+    sum->b += (int)(entering & 255u) - (int)(leaving & 255u);
+}
+
 static void blur_horizontal(const unsigned int *src, unsigned int *dst, int width, int height, int radius)
 {
     if (!src || !dst || width <= 0 || height <= 0) {
@@ -825,38 +860,29 @@ static void blur_horizontal(const unsigned int *src, unsigned int *dst, int widt
         return;
     }
 
+    const int initialCount = radius < width ? radius + 1 : width;
     for (int y = 0; y < height; ++y) {
+        const unsigned int *row = src + (size_t)y * (size_t)width;
+        unsigned int *output = dst + (size_t)y * (size_t)width;
+        BloomSum sum = {0};
+        for (int x = 0; x < initialCount; ++x) {
+            update_bloom_sum(&sum, row[x], 0);
+        }
+
+        int count = initialCount;
         for (int x = 0; x < width; ++x) {
-            int r = 0;
-            int g = 0;
-            int b = 0;
-            int count = 0;
-
-            for (int k = -radius; k <= radius; ++k) {
-                int xx = x + k;
-                unsigned int p;
-
-                if (xx < 0 || xx >= width) {
-                    continue;
-                }
-
-                p = src[(size_t)y * (size_t)width + (size_t)xx];
-                b += (int)(p & 255u);
-                g += (int)((p >> 8) & 255u);
-                r += (int)((p >> 16) & 255u);
-                count++;
-            }
-
-            if (count < 1) {
-                count = 1;
-            }
-
-            dst[(size_t)y * (size_t)width + (size_t)x] = pack_bgra(
-                (unsigned int)(r / count),
-                (unsigned int)(g / count),
-                (unsigned int)(b / count),
+            output[x] = pack_bgra(
+                (unsigned int)(sum.r / count),
+                (unsigned int)(sum.g / count),
+                (unsigned int)(sum.b / count),
                 0u
             );
+
+            const bool hasEntering = x < width - initialCount;
+            const bool hasLeaving = x >= radius;
+            update_bloom_sum(&sum, hasEntering ? row[x + initialCount] : 0,
+                                    hasLeaving ? row[x - radius] : 0);
+            count += hasEntering - hasLeaving;
         }
     }
 }
@@ -878,55 +904,49 @@ static void blur_vertical_to_premult(
         radius = 1;
     }
 
-    for (int y = 0; y < height; ++y) {
+    const int initialCount = radius < height ? radius + 1 : height;
+    BloomSum sums[width];
+    unsigned int emptyRow[width];
+    memset(sums, 0, sizeof(sums));
+    memset(emptyRow, 0, sizeof(emptyRow));
+
+    for (int y = 0; y < initialCount; ++y) {
+        const unsigned int *row = src + (size_t)y * (size_t)width;
         for (int x = 0; x < width; ++x) {
-            int r = 0;
-            int g = 0;
-            int b = 0;
-            int count = 0;
-            int rr;
-            int gg;
-            int bb;
-            int aa;
+            update_bloom_sum(&sums[x], row[x], 0);
+        }
+    }
 
-            for (int k = -radius; k <= radius; ++k) {
-                int yy = y + k;
-                unsigned int p;
+    int count = initialCount;
+    for (int y = 0; y < height; ++y) {
+        const bool hasEntering = y < height - initialCount;
+        const bool hasLeaving = y >= radius;
+        const unsigned int *entering = hasEntering ? src + (size_t)(y + initialCount) * (size_t)width : emptyRow;
+        const unsigned int *leaving = hasLeaving ? src + (size_t)(y - radius) * (size_t)width : emptyRow;
+        unsigned int *output = dst + (size_t)y * (size_t)width;
 
-                if (yy < 0 || yy >= height) {
-                    continue;
-                }
-
-                p = src[(size_t)yy * (size_t)width + (size_t)x];
-                b += (int)(p & 255u);
-                g += (int)((p >> 8) & 255u);
-                r += (int)((p >> 16) & 255u);
-                count++;
-            }
-
-            if (count < 1) {
-                count = 1;
-            }
-
-            rr = (int)(((float)r / (float)count) * strength);
-            gg = (int)(((float)g / (float)count) * strength);
-            bb = (int)(((float)b / (float)count) * strength);
+        for (int x = 0; x < width; ++x) {
+            int rr = (int)(((float)sums[x].r / (float)count) * strength);
+            int gg = (int)(((float)sums[x].g / (float)count) * strength);
+            int bb = (int)(((float)sums[x].b / (float)count) * strength);
 
             if (rr > 255) rr = 255;
             if (gg > 255) gg = 255;
             if (bb > 255) bb = 255;
 
-            aa = rr;
+            int aa = rr;
             if (gg > aa) aa = gg;
             if (bb > aa) aa = bb;
 
-            dst[(size_t)y * (size_t)width + (size_t)x] = pack_bgra(
+            output[x] = pack_bgra(
                 (unsigned int)rr,
                 (unsigned int)gg,
                 (unsigned int)bb,
                 (unsigned int)aa
             );
+            update_bloom_sum(&sums[x], entering[x], leaving[x]);
         }
+        count += hasEntering - hasLeaving;
     }
 }
 
@@ -1044,6 +1064,19 @@ static void starfield_release(void)
     g_starfield.ready = false;
 }
 
+void tunnelvisualizer_release(void)
+{
+    bloom_release();
+    if (g_bloomWork) {
+        CloseThreadpoolWork(g_bloomWork->work);
+        free(g_bloomWork);
+        g_bloomWork = NULL;
+    }
+    starfield_release();
+    g_radial.initialized = false;
+    g_star_rng = 0xA341316Cu;
+}
+
 static void starfield_reset_one(int i)
 {
     if (!g_starfield.ready || i < 0 || i >= g_starfield.count) {
@@ -1133,12 +1166,26 @@ static void starfield_draw_square(HDC hdc, int x, int y, int size, COLORREF colo
     }
 }
 
-static void starfield_draw(HDC hdc)
+static void starfield_write_square(uint32_t *pixels, int stride, int x, int y, int size, COLORREF color)
+{
+    const uint32_t pixel = pack_bgra(GetRValue(color), GetGValue(color), GetBValue(color), 0);
+    for (int yy = 0; yy < size && y + yy < TV_BOX_Y + TV_BOX_H; ++yy) {
+        uint32_t *row = pixels + (size_t)(y + yy) * stride + x;
+        for (int xx = 0; xx < size && x + xx < TV_BOX_X + TV_BOX_W; ++xx) {
+            row[xx] = pixel;
+        }
+    }
+}
+
+static void starfield_draw(HDC hdc, uint32_t *pixels, int stride)
 {
     int i;
 
     if (!hdc || !g_starfield.ready) {
         return;
+    }
+    if (pixels != NULL) {
+        GdiFlush();
     }
 
     for (i = 0; i < g_starfield.count; ++i) {
@@ -1179,7 +1226,11 @@ static void starfield_draw(HDC hdc)
         }
 
         color = color_scale_rgb(g_visualizer.starColor, (float)c / 255.0f);
-        starfield_draw_square(hdc, px, py, size, color);
+        if (pixels != NULL) {
+            starfield_write_square(pixels, stride, px, py, size, color);
+        } else {
+            starfield_draw_square(hdc, px, py, size, color);
+        }
     }
 }
 
@@ -1590,7 +1641,142 @@ bool tunnelvisualizer_mouse_down(AppState *app, int x, int y)
     return true;
 }
 
-void tunnelvisualizer_draw(AppState *app, HDC hdc)
+static int radial_inner_radius(void)
+{
+    const int diameter = TV_BOX_H < TV_BOX_W ? TV_BOX_H : TV_BOX_W;
+    const int radius = diameter / 2 - 56;
+    return radius < 40 ? 40 : radius;
+}
+
+static void bloom_render(BloomSurface *surface, const VisualizerConfig *visualizer, const RadialState *radial)
+{
+    const int cx = TV_BOX_W / 2;
+    const int cy = TV_BOX_H / 2;
+    const int innerRadius = radial_inner_radius();
+    int bloomRadius;
+    float auraStrength;
+    float hueBase;
+    COLORREF auraColorA;
+    COLORREF auraColorB;
+    int auraRx;
+    int auraRy;
+
+    memset(surface->src, 0, (size_t)surface->width * (size_t)surface->height * sizeof(unsigned int));
+
+    auraStrength = clampf_local(
+        ((radial->energy * 0.85f) + (radial->bass * 0.95f) + (radial->beatFlash * 0.45f)) * visualizer->globalGlowStrength,
+        0.0f,
+        1.8f
+    );
+
+    hueBase = (float)(radial->rotation * (0.02f * visualizer->colorCycleSpeed));
+    while (hueBase >= 1.0f) {
+        hueBase -= 1.0f;
+    }
+
+    auraColorA = hsv_to_rgb(hueBase + 0.02f, 0.65f, 1.00f);
+    auraColorB = hsv_to_rgb(hueBase + 0.18f, 0.70f, 1.00f);
+
+    auraRx = (int)lroundf((double)innerRadius + 90.0);
+    auraRy = (int)lroundf(((double)innerRadius * 0.72) + 58.0);
+
+    buffer_add_soft_ellipse(surface->src, surface->width, surface->height, (float)cx, (float)cy, (float)auraRx, (float)auraRy, auraColorA, auraStrength * 0.18f);
+    buffer_add_soft_ellipse(surface->src, surface->width, surface->height, (float)cx, (float)cy, (float)(auraRx * 0.70f), (float)(auraRy * 0.70f), auraColorB, auraStrength * 0.24f);
+
+    for (int i = 0; i < BAND_COUNT; ++i) {
+        float t = (float)i / (float)BAND_COUNT;
+        float angle = (float)(radial->rotation + (t * 6.28318530718) - 1.57079632679);
+        float amp = clampf_local(radial->bands[i], 0.0f, 1.0f);
+        float hiRamp = (float)i / (float)(BAND_COUNT - 1);
+        float hiCurve = powf(hiRamp, 1.6f);
+        float hiLenBoost = 1.0f + (hiCurve * visualizer->highHzLengthBonus);
+        float barBase = (float)innerRadius;
+        float len = 5.0f + ((((amp * 86.0f) + (radial->bass * 8.0f)) * 0.5f) * visualizer->barLengthScale * hiLenBoost);
+        float sx = (float)cx + (cosf(angle) * barBase);
+        float sy = (float)cy + (sinf(angle) * barBase);
+        float ex = (float)cx + (cosf(angle) * (barBase + len));
+        float ey = (float)cy + (sinf(angle) * (barBase + len));
+        float hue = t + (float)(radial->rotation * (0.02f * visualizer->colorCycleSpeed));
+        float bloomRadiusF;
+        float bloomIntensity;
+        COLORREF color;
+
+        while (hue >= 1.0f) {
+            hue -= 1.0f;
+        }
+
+        color = hsv_to_rgb(hue, 0.78f, 1.00f);
+
+        bloomRadiusF = 2.8f + (amp * 4.8f) + (visualizer->globalGlowStrength * 2.5f);
+        bloomIntensity = (0.10f + (amp * 0.22f) + (radial->beatFlash * 0.08f)) * visualizer->globalGlowStrength;
+
+        buffer_add_soft_line(
+            surface->src,
+            surface->width,
+            surface->height,
+            sx,
+            sy,
+            ex,
+            ey,
+            bloomRadiusF,
+            color,
+            bloomIntensity
+        );
+    }
+
+    bloomRadius = 4 + (int)lroundf(visualizer->globalGlowStrength * 4.0f);
+    if (bloomRadius < 2) {
+        bloomRadius = 2;
+    }
+    if (bloomRadius > 14) {
+        bloomRadius = 14;
+    }
+
+    blur_horizontal(surface->src, surface->tmp, surface->width, surface->height, bloomRadius);
+    blur_vertical_to_premult(surface->tmp, surface->pixels, surface->width, surface->height, bloomRadius, 1.0f);
+}
+
+static void CALLBACK bloom_work_callback(PTP_CALLBACK_INSTANCE instance, void *context, PTP_WORK work)
+{
+    (void)instance;
+    (void)work;
+    BloomWork *job = context;
+    bloom_render(&job->surface, &job->visualizer, &job->radial);
+}
+
+void tunnelvisualizer_prepare_offline(AppState *app)
+{
+    if (!app || app->showFileBrowser || !player_is_loaded(app)) {
+        return;
+    }
+
+    visualizer_ensure_loaded();
+    bloom_join();
+    if (!bloom_ensure(TV_BOX_W, TV_BOX_H)) {
+        return;
+    }
+    BloomWork *job = g_bloomWork;
+    if (!job) {
+        job = calloc(1, sizeof(*job));
+        if (!job) {
+            return;
+        }
+        job->work = CreateThreadpoolWork(bloom_work_callback, job, NULL);
+        if (!job->work) {
+            free(job);
+            return;
+        }
+        g_bloomWork = job;
+    }
+
+    job->surface = g_bloom;
+    job->visualizer = g_visualizer;
+    job->radial = g_radial;
+    job->pending = true;
+    SubmitThreadpoolWork(job->work);
+}
+
+void tunnelvisualizer_draw(AppState *app, HDC hdc, uint32_t *pixels, int stride)
 {
     visualizer_ensure_loaded();
     RECT clipRect;
@@ -1600,14 +1786,7 @@ void tunnelvisualizer_draw(AppState *app, HDC hdc)
     int cy;
     int innerRadius;
     int i;
-    int bloomRadius;
     BLENDFUNCTION bf;
-    float auraStrength;
-    float hueBase;
-    COLORREF auraColorA;
-    COLORREF auraColorB;
-    int auraRx;
-    int auraRy;
     bool bloomReady;
 
     if (!app || !hdc) {
@@ -1634,99 +1813,19 @@ void tunnelvisualizer_draw(AppState *app, HDC hdc)
     FillRect(hdc, &clipRect, bgBrush);
     DeleteObject(bgBrush);
 
-    starfield_draw(hdc);
+    starfield_draw(hdc, pixels, stride);
 
     cx = TV_BOX_W / 2;
     cy = TV_BOX_H / 2;
 
-    if (TV_BOX_H < TV_BOX_W) {
-        innerRadius = (TV_BOX_H / 2) - 56;
-    } else {
-        innerRadius = (TV_BOX_W / 2) - 56;
-    }
-
-    if (innerRadius < 40) {
-        innerRadius = 40;
-    }
+    innerRadius = radial_inner_radius();
 
     bloomReady = bloom_ensure(TV_BOX_W, TV_BOX_H);
 
     if (bloomReady) {
-        memset(g_bloom.src, 0, (size_t)g_bloom.width * (size_t)g_bloom.height * sizeof(unsigned int));
-        memset(g_bloom.tmp, 0, (size_t)g_bloom.width * (size_t)g_bloom.height * sizeof(unsigned int));
-        memset(g_bloom.pixels, 0, (size_t)g_bloom.width * (size_t)g_bloom.height * sizeof(unsigned int));
-
-        auraStrength = clampf_local(
-            ((g_radial.energy * 0.85f) + (g_radial.bass * 0.95f) + (g_radial.beatFlash * 0.45f)) * g_visualizer.globalGlowStrength,
-            0.0f,
-            1.8f
-        );
-
-        hueBase = (float)(g_radial.rotation * (0.02f * g_visualizer.colorCycleSpeed));
-        while (hueBase >= 1.0f) {
-            hueBase -= 1.0f;
+        if (!bloom_join()) {
+            bloom_render(&g_bloom, &g_visualizer, &g_radial);
         }
-
-        auraColorA = hsv_to_rgb(hueBase + 0.02f, 0.65f, 1.00f);
-        auraColorB = hsv_to_rgb(hueBase + 0.18f, 0.70f, 1.00f);
-
-        auraRx = (int)lroundf((double)innerRadius + 90.0);
-        auraRy = (int)lroundf(((double)innerRadius * 0.72) + 58.0);
-
-        buffer_add_soft_ellipse(g_bloom.src, g_bloom.width, g_bloom.height, (float)cx, (float)cy, (float)auraRx, (float)auraRy, auraColorA, auraStrength * 0.18f);
-        buffer_add_soft_ellipse(g_bloom.src, g_bloom.width, g_bloom.height, (float)cx, (float)cy, (float)(auraRx * 0.70f), (float)(auraRy * 0.70f), auraColorB, auraStrength * 0.24f);
-
-        for (i = 0; i < BAND_COUNT; ++i) {
-            float t = (float)i / (float)BAND_COUNT;
-            float angle = (float)(g_radial.rotation + (t * 6.28318530718) - 1.57079632679);
-            float amp = clampf_local(g_radial.bands[i], 0.0f, 1.0f);
-            float hiRamp = (float)i / (float)(BAND_COUNT - 1);
-            float hiCurve = powf(hiRamp, 1.6f);
-            float hiLenBoost = 1.0f + (hiCurve * g_visualizer.highHzLengthBonus);
-            float barBase = (float)innerRadius;
-            float len = 5.0f + ((((amp * 86.0f) + (g_radial.bass * 8.0f)) * 0.5f) * g_visualizer.barLengthScale * hiLenBoost);
-            float sx = (float)cx + (cosf(angle) * barBase);
-            float sy = (float)cy + (sinf(angle) * barBase);
-            float ex = (float)cx + (cosf(angle) * (barBase + len));
-            float ey = (float)cy + (sinf(angle) * (barBase + len));
-            float hue = t + (float)(g_radial.rotation * (0.02f * g_visualizer.colorCycleSpeed));
-            float bloomRadiusF;
-            float bloomIntensity;
-            COLORREF color;
-
-            while (hue >= 1.0f) {
-                hue -= 1.0f;
-            }
-
-            color = hsv_to_rgb(hue, 0.78f, 1.00f);
-
-            bloomRadiusF = 2.8f + (amp * 4.8f) + (g_visualizer.globalGlowStrength * 2.5f);
-            bloomIntensity = (0.10f + (amp * 0.22f) + (g_radial.beatFlash * 0.08f)) * g_visualizer.globalGlowStrength;
-
-            buffer_add_soft_line(
-                g_bloom.src,
-                g_bloom.width,
-                g_bloom.height,
-                sx,
-                sy,
-                ex,
-                ey,
-                bloomRadiusF,
-                color,
-                bloomIntensity
-            );
-        }
-
-        bloomRadius = 4 + (int)lroundf(g_visualizer.globalGlowStrength * 4.0f);
-        if (bloomRadius < 2) {
-            bloomRadius = 2;
-        }
-        if (bloomRadius > 14) {
-            bloomRadius = 14;
-        }
-
-        blur_horizontal(g_bloom.src, g_bloom.tmp, g_bloom.width, g_bloom.height, bloomRadius);
-        blur_vertical_to_premult(g_bloom.tmp, g_bloom.pixels, g_bloom.width, g_bloom.height, bloomRadius, 1.0f);
 
         bf.BlendOp = AC_SRC_OVER;
         bf.BlendFlags = 0;

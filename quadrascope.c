@@ -100,8 +100,8 @@ static bool quadrascope_parse_hex_color(const wchar_t *text, COLORREF *outColor)
 
 static COLORREF quadrascope_get_waveform_color(void)
 {
-    static bool loaded = false;
-    static COLORREF color = RGB(0xFF, 0xDD, 0x00);
+    static _Thread_local bool loaded = false;
+    static _Thread_local COLORREF color = RGB(0xFF, 0xDD, 0x00);
 
     if (!loaded) {
         wchar_t iniPath[MAX_PATH];

@@ -1,5 +1,7 @@
 **Hyperplayer**
 
+[Download Hyperplayer v1.2 for Windows](https://github.com/hyperboxing/hyperplayer/releases/tag/v1.2)
+
 Hyperplayer is a Windows desktop Amiga-MOD player written in C, built around a tracker-style interface inspired by the Amiga ProTracker 2.3.
 I made this mainly to use as a base for videocapping playback for demoparty competitions and YouTube videos. I would consider it to be a "Amiga MOD compo player".
 It loads and plays module files, shows live playback state, displays pattern data, exposes sample information, and renders multiple synchronized visualizers in the same UI. The app initializes a default hyperplayer.ini on first start, opens a configurable default folder, and is designed around a fixed 1920×1080 interface layout. If the file hyperplayer.ini is missing, it will create it on start with all the default settings.
@@ -59,6 +61,14 @@ Browse to a folder containing .MOD files.
 Click a module to load it.
 Press Space or use the on-screen Play button to start playback.
 While playing, use the pattern view, sample list, waveform display, spectrum analyzer, quadrascope, VU meter, and radial visualizer to inspect the module in real time.
+
+**Automatic normalization and MP4 export**
+
+Each load scans up to ten minutes of decoded audio in the background. Playback waits for a fixed gain that targets −18 LUFS with a −1 dBFS sample-peak ceiling based on the scan. A silent module uses unity gain.
+
+Click **MP4 Export** and choose a destination. The export uses the current module's normalization gain and renders one playthrough from the beginning with the tracker UI and visualizers at 1920 × 1080 and 30 FPS. The video starts with two seconds of the loaded display and ends with two seconds of the stopped display. Live controls remain available during export. Closing the player cancels an active export.
+
+For MP4 export, extract the Windows x64 FFmpeg Essentials build and place its `bin\ffmpeg.exe` beside `hyperplayer_v1.2.exe`. [FFmpeg 9.1 Essentials downloads](https://github.com/GyanD/codexffmpeg/releases/tag/9.1)
 
 **What it uses**
 

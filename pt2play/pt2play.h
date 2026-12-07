@@ -55,6 +55,12 @@ void pt2play_start(int order, int row);
 void pt2play_stop(void);
 bool pt2play_set_order(int order);
 void pt2play_render(int16_t *stereoOutput, int32_t frames);
+
+bool pt2play_start_once(void);
+
+
+int32_t pt2play_render_once(int16_t *stereoOutput, int32_t frames);
+bool pt2play_is_finished(void);
 void pt2play_get_snapshot(PT2PlaySnapshot *snapshot);
 void pt2play_set_stereo_separation(uint8_t percentage);
 

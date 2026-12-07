@@ -11,13 +11,157 @@
 #include "pt2_internal.h"
 #include "pt2_paula.h"
 
-static bool posJumpAssert, pBreakFlag, modRenderDone;
-static bool doStopSong; 
-static int8_t pBreakPosition, oldRow, modPattern;
-static uint8_t pattDelTime, lowMask = 0xFF, pattDelTime2;
-static int16_t modPos, oldPattern, oldPos;
-static uint16_t DMACONtemp;
-static int32_t modBPM, oldBPM, oldSpeed, ciaSetBPM;
+static _Thread_local bool posJumpAssert, pBreakFlag, modRenderDone;
+static _Thread_local bool doStopSong;
+static _Thread_local int8_t pBreakPosition, oldRow, modPattern;
+static _Thread_local uint8_t pattDelTime, lowMask = 0xFF, pattDelTime2;
+static _Thread_local int16_t modPos, oldPattern, oldPos;
+static _Thread_local uint16_t DMACONtemp;
+static _Thread_local int32_t modBPM, oldBPM, oldSpeed, ciaSetBPM;
+
+typedef struct replayVisit_t
+{
+	uint64_t key;
+	uint32_t markerVersion[PAULA_VOICES];
+	uint32_t priorReads[PAULA_VOICES], markerReads[PAULA_VOICES];
+	int8_t marker[PAULA_VOICES];
+} replayVisit_t;
+
+static _Thread_local struct
+{
+	replayVisit_t *visits;
+	uint32_t *slots;
+	uint32_t count, capacity;
+	uint32_t markerVersion[PAULA_VOICES];
+	bool wrapped;
+} replayOnce;
+
+_Thread_local bool replayOnceFinished, replayOnceFailed;
+
+void replayResetOnce(void)
+{
+	free(replayOnce.visits);
+	free(replayOnce.slots);
+	memset(&replayOnce, 0, sizeof(replayOnce));
+	replayOnceFinished = replayOnceFailed = false;
+}
+
+static uint32_t visitSlot(uint64_t key, uint32_t capacity)
+{
+	key ^= key >> 30;
+	key *= UINT64_C(0xbf58476d1ce4e5b9);
+	key ^= key >> 27;
+	key *= UINT64_C(0x94d049bb133111eb);
+	return (uint32_t)(key ^ (key >> 31)) & (capacity - 1);
+}
+
+static bool growReplayVisits(void)
+{
+	const uint32_t capacity = replayOnce.capacity == 0 ? 256 : replayOnce.capacity * 2;
+	if (capacity <= replayOnce.capacity)
+		return false;
+
+	replayVisit_t *visits = calloc(capacity / 2, sizeof(*visits));
+	uint32_t *slots = calloc(capacity, sizeof(*slots));
+	if (visits == NULL || slots == NULL)
+	{
+		free(visits);
+		free(slots);
+		return false;
+	}
+
+	if (replayOnce.count != 0)
+	{
+		memcpy(visits, replayOnce.visits, replayOnce.count * sizeof(*visits));
+		for (uint32_t i = 1; i < replayOnce.count; i++)
+		{
+			uint32_t slot = visitSlot(visits[i].key, capacity);
+			while (slots[slot] != 0)
+				slot = (slot + 1) & (capacity - 1);
+			slots[slot] = i;
+		}
+	}
+	free(replayOnce.visits);
+	free(replayOnce.slots);
+	replayOnce.visits = visits;
+	replayOnce.slots = slots;
+	replayOnce.capacity = capacity;
+	return true;
+}
+
+bool replayStartOnce(void)
+{
+	if (!growReplayVisits())
+		return false;
+	replayOnce.count = 1;
+	return true;
+}
+
+static bool sameLoopMarkers(const replayVisit_t *visit)
+{
+	for (uint32_t i = 0; i < PAULA_VOICES; i++)
+	{
+
+
+		if (visit->marker[i] != song->channels[i].n_pattpos &&
+			visit->priorReads[i] != replayOnce.visits[visit->markerVersion[i]].markerReads[i])
+			return false;
+	}
+	return true;
+}
+
+static bool visitReplayRow(void)
+{
+	if (replayOnce.wrapped && pattDelTime2 == 0)
+	{
+		replayOnceFinished = true;
+		return false;
+	}
+
+
+
+	uint64_t key = (uint32_t)modPos * MOD_ROWS + (uint8_t)song->row;
+	key = (key << 4) | pattDelTime2;
+	for (uint32_t i = 0; i < PAULA_VOICES; i++)
+	{
+		const moduleChannel_t *ch = &song->channels[i];
+		const uint16_t command = ch->n_cmd & 0x0FFF;
+
+		const uint32_t delayedLoop = pattDelTime2 != 0 && (command & 0x0FF0) == 0x0E60 ?
+			(command & 0xF) + 1 : 0;
+		key = (key << 9) | ((uint8_t)ch->n_loopcount << 5) | delayedLoop;
+	}
+
+	if (replayOnce.count == replayOnce.capacity / 2 && !growReplayVisits())
+	{
+		replayOnceFailed = true;
+		return false;
+	}
+
+	uint32_t slot = visitSlot(key, replayOnce.capacity);
+	while (replayOnce.slots[slot] != 0)
+	{
+		const replayVisit_t *visit = &replayOnce.visits[replayOnce.slots[slot]];
+		if (visit->key == key && sameLoopMarkers(visit))
+		{
+			replayOnceFinished = true;
+			return false;
+		}
+		slot = (slot + 1) & (replayOnce.capacity - 1);
+	}
+
+	replayOnce.slots[slot] = replayOnce.count;
+	replayVisit_t *visit = &replayOnce.visits[replayOnce.count++];
+	visit->key = key;
+	for (uint32_t i = 0; i < PAULA_VOICES; i++)
+	{
+		const uint32_t version = replayOnce.markerVersion[i];
+		visit->markerVersion[i] = version;
+		visit->priorReads[i] = replayOnce.visits[version].markerReads[i];
+		visit->marker[i] = song->channels[i].n_pattpos;
+	}
+	return true;
+}
 
 static const uint8_t funkTable[16] = 
 {
@@ -312,6 +456,8 @@ static void jumpLoop(moduleChannel_t *ch)
 	if ((ch->n_cmd & 0xF) == 0)
 	{
 		ch->n_pattpos = song->row;
+		if (replayOnce.visits != NULL)
+			replayOnce.markerVersion[ch->n_chanindex] = replayOnce.count - 1;
 	}
 	else
 	{
@@ -319,6 +465,12 @@ static void jumpLoop(moduleChannel_t *ch)
 			ch->n_loopcount = ch->n_cmd & 0xF;
 		else if (--ch->n_loopcount == 0)
 			return;
+
+		if (replayOnce.visits != NULL)
+		{
+			const uint32_t channel = ch->n_chanindex;
+			replayOnce.visits[replayOnce.markerVersion[channel]].markerReads[channel]++;
+		}
 
 		pBreakPosition = ch->n_pattpos;
 		pBreakFlag = true;
@@ -1209,10 +1361,14 @@ static void nextPosition(void)
 			return;
 		}
 
+		if (replayOnce.visits != NULL && modPos + 1 == 128 && song->header.songLength == 128)
+			replayOnce.wrapped = true;
 		modPos = (modPos + 1) & 127;
 		if (modPos >= song->header.songLength)
 		{
 			modPos = 0;
+			if (replayOnce.visits != NULL)
+				replayOnce.wrapped = true;
 
 			if (config.compoMode) 
 			{
@@ -1374,6 +1530,9 @@ bool tickReplayer(void)
 
 	if (readNewNote || editor.stepPlayEnabled) 
 	{
+		if (replayOnce.visits != NULL && !visitReplayRow())
+			return false;
+
 		if (pattDelTime2 == 0) 
 		{
 			DMACONtemp = 0; 
@@ -1490,6 +1649,8 @@ bool tickReplayer(void)
 	if (doStopSong)
 	{
 		doStopSong = false;
+		if (replayOnce.visits != NULL)
+			replayOnceFinished = true;
 
 		editor.songPlaying = false;
 

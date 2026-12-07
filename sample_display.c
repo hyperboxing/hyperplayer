@@ -16,8 +16,8 @@ static const COLORREF DEFAULT_COLOR_WAVEFORM = RGB(0xFF, 0xDD, 0x00);
 static const COLORREF COLOR_INFO = RGB(0xBB, 0xBB, 0xBB);
 static const COLORREF COLOR_SHADOW = RGB(0x59, 0x59, 0x59);
 
-static COLORREF g_colorWaveform = RGB(0xFF, 0xDD, 0x00);
-static bool g_configLoaded = false;
+static _Thread_local COLORREF g_colorWaveform = RGB(0xFF, 0xDD, 0x00);
+static _Thread_local bool g_configLoaded = false;
 
 static int sample_value_to_y(float value)
 {

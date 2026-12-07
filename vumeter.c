@@ -29,9 +29,9 @@ static const BoxRect g_boxes[] = {
     {1839, 816, 17, 101}, {1862, 816, 17, 101}, {1885, 816, 17, 101}
 };
 
-static float g_level = 0.0f;
+static _Thread_local float g_level = 0.0f;
 
-static VuMeterConfig g_config = {
+static _Thread_local VuMeterConfig g_config = {
     false,
     RGB(0, 255, 0),
     RGB(255, 255, 0),

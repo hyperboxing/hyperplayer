@@ -4,15 +4,11 @@
 #include "action_buttons.h"
 #include "player.h"
 #include "sample_list.h"
-#include "sample_list_usage_trigger.h"
-#include "sample_display.h"
-#include "spectrumanalyzer.h"
-#include "vumeter.h"
-#include "quadrascope.h"
 #include "tunnelvisualizer.h"
 #include "mousecursor.h"
 #include "resource.h"
 #include "urls.h"
+#include "mp4_export.h"
 
 #include <string.h>
 #include <shellapi.h>
@@ -271,11 +267,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 double dt = consume_frame_dt(app);
                 process_pending_wheel(app);
                 player_update(app, dt);
-                sample_list_usage_trigger_update(app, dt);
-                sample_display_update(app, dt);
-                spectrumanalyzer_update(app, dt);
-                vumeter_update(app, dt);
-                tunnelvisualizer_update(app, dt);
+                ui_update_visuals(app, dt);
+                mp4_export_update(app);
             }
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
@@ -507,7 +500,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prevInstance, PWSTR cmdLine, i
     hwnd = CreateWindowExW(
         exStyle,
         WINDOW_CLASS_NAME,
-        L"Hyperplayer v1.1",
+        L"Hyperplayer " HYPERPLAYER_DISPLAY_VERSION,
         style,
         screenX,
         screenY,

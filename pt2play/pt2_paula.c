@@ -34,14 +34,14 @@ typedef struct voice_t
 	float fStoredVol, fStoredDelta;
 } paulaVoice_t;
 
-static bool useLEDFilter, useLowpassFilter, useHighpassFilter;
-static int8_t nullSample[0xFFFF*2]; 
-static float fPeriodToDeltaDiv;
-static double dPaulaOutputFreq;
-static blep_t blep[PAULA_VOICES];
-static onePoleFilter_t filterLo, filterHi;
-static twoPoleFilter_t filterLED;
-static paulaVoice_t paula[PAULA_VOICES];
+static _Thread_local bool useLEDFilter, useLowpassFilter, useHighpassFilter;
+static _Thread_local int8_t nullSample[0xFFFF*2];
+static _Thread_local float fPeriodToDeltaDiv;
+static _Thread_local double dPaulaOutputFreq;
+static _Thread_local blep_t blep[PAULA_VOICES];
+static _Thread_local onePoleFilter_t filterLo, filterHi;
+static _Thread_local twoPoleFilter_t filterLED;
+static _Thread_local paulaVoice_t paula[PAULA_VOICES];
 
 void paulaSetup(double dOutputFreq, uint32_t amigaModel)
 {
@@ -49,6 +49,7 @@ void paulaSetup(double dOutputFreq, uint32_t amigaModel)
 	dPaulaOutputFreq = dOutputFreq;
 	fPeriodToDeltaDiv = (float)(PAULA_PAL_CLK / dPaulaOutputFreq);
 
+	memset(paula, 0, sizeof(paula));
 	clearBlepState();
 
 	useLowpassFilter = useHighpassFilter = true;

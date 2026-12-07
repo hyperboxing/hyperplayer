@@ -34,8 +34,8 @@ typedef struct ScrollState {
 } ScrollState;
 
 static const int g_lineXs[4] = { 73, 245, 417, 589 };
-static PatternCache g_cache = { 0 };
-static ScrollState g_scroll = { false, L"", true };
+static _Thread_local PatternCache g_cache = { 0 };
+static _Thread_local ScrollState g_scroll = { false, L"", true };
 
 static const wchar_t DEFAULT_TEXTCOLOR1[] = L"3648FF";
 static const wchar_t DEFAULT_TEXTCOLOR2[] = L"7196FF";
@@ -162,13 +162,21 @@ static void get_ini_path(wchar_t *outPath, size_t outPathCount)
     }
 }
 
-static void load_pattern_colors(COLORREF *outTextColor1, COLORREF *outTextColor2)
+static void load_pattern_colors(const AppState *app, COLORREF *outTextColor1, COLORREF *outTextColor2)
 {
+    static _Thread_local bool loaded;
+    static _Thread_local COLORREF color1, color2;
     wchar_t iniPath[MAX_PATH];
     wchar_t textColor1[64];
     wchar_t textColor2[64];
 
     if (!outTextColor1 || !outTextColor2) {
+        return;
+    }
+
+    if (app->offlineRendering && loaded) {
+        *outTextColor1 = color1;
+        *outTextColor2 = color2;
         return;
     }
 
@@ -192,8 +200,11 @@ static void load_pattern_colors(COLORREF *outTextColor1, COLORREF *outTextColor2
         iniPath
     );
 
-    *outTextColor1 = color_from_web_hex(textColor1, RGB(0x36, 0x48, 0xFF));
-    *outTextColor2 = color_from_web_hex(textColor2, RGB(0x71, 0x96, 0xFF));
+    color1 = color_from_web_hex(textColor1, RGB(0x36, 0x48, 0xFF));
+    color2 = color_from_web_hex(textColor2, RGB(0x71, 0x96, 0xFF));
+    *outTextColor1 = color1;
+    *outTextColor2 = color2;
+    loaded = true;
 }
 
 static void build_empty_rows(void)
@@ -453,7 +464,7 @@ void pattern_view_draw(AppState *app, HDC hdc)
     }
 
     ensure_cache(app);
-    load_pattern_colors(&textColor1, &textColor2);
+    load_pattern_colors(app, &textColor1, &textColor2);
 
     savedDc = SaveDC(hdc);
     oldFont = (HFONT)SelectObject(hdc, app->fonts.pattern);

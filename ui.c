@@ -1,5 +1,7 @@
 #include "ui.h"
+#include "action_buttons.h"
 #include "directory_listing_win32.h"
+#include "mp4_export.h"
 #include "player.h"
 #include "pattern_view.h"
 #include "sample_list.h"
@@ -21,6 +23,9 @@ static const COLORREF COLOR_INFO = RGB(0xBB, 0xBB, 0xBB);
 static const COLORREF COLOR_SHADOW = RGB(0x59, 0x59, 0x59);
 
 static const wchar_t *FONT_FACE = L"protracker-fix";
+
+static _Thread_local uint32_t *g_offlineBackgroundPixels;
+static _Thread_local bool g_offlineBackgroundAttempted;
 
 static void ui_delete_font(HFONT *font)
 {
@@ -210,12 +215,12 @@ static void ui_free_image(ImageRGBA *image)
     image->height = 0;
 }
 
-static void ui_draw_image(HDC hdc, const RECT *clientRect, const ImageRGBA *image)
+static bool ui_draw_image(HDC hdc, const RECT *clientRect, const ImageRGBA *image)
 {
     BITMAPINFO bmi;
 
     if (!hdc || !clientRect || !image || !image->pixels || image->width == 0 || image->height == 0) {
-        return;
+        return false;
     }
 
     memset(&bmi, 0, sizeof(bmi));
@@ -227,7 +232,7 @@ static void ui_draw_image(HDC hdc, const RECT *clientRect, const ImageRGBA *imag
     bmi.bmiHeader.biCompression = BI_RGB;
 
     SetStretchBltMode(hdc, HALFTONE);
-    StretchDIBits(
+    int rows = StretchDIBits(
         hdc,
         0,
         0,
@@ -242,6 +247,31 @@ static void ui_draw_image(HDC hdc, const RECT *clientRect, const ImageRGBA *imag
         DIB_RGB_COLORS,
         SRCCOPY
     );
+    return rows != 0 && rows != (int)GDI_ERROR;
+}
+
+static void ui_draw_background(HDC hdc, const RECT *clientRect, const ImageRGBA *image, uint32_t *pixels)
+{
+    bool cacheable = pixels != NULL && image->pixels != NULL &&
+        image->width == UI_OFFLINE_WIDTH && image->height == UI_OFFLINE_HEIGHT;
+    const size_t bytes = (size_t)UI_OFFLINE_WIDTH * UI_OFFLINE_HEIGHT * sizeof(*pixels);
+
+    if (cacheable && g_offlineBackgroundPixels != NULL) {
+        SetStretchBltMode(hdc, HALFTONE);
+        GdiFlush();
+        memcpy(pixels, g_offlineBackgroundPixels, bytes);
+        return;
+    }
+
+    bool drawn = ui_draw_image(hdc, clientRect, image);
+    if (drawn && cacheable && !g_offlineBackgroundAttempted) {
+        g_offlineBackgroundAttempted = true;
+        g_offlineBackgroundPixels = malloc(bytes);
+        if (g_offlineBackgroundPixels != NULL) {
+            GdiFlush();
+            memcpy(g_offlineBackgroundPixels, pixels, bytes);
+        }
+    }
 }
 
 void ui_draw_shadowed_text(
@@ -380,6 +410,7 @@ void ui_release_assets(AppState *app)
         return;
     }
 
+    ui_release_visuals();
     ui_delete_font(&app->fonts.pattern);
     ui_delete_font(&app->fonts.sampleList);
     ui_delete_font(&app->fonts.info);
@@ -399,7 +430,66 @@ void ui_release_assets(AppState *app)
     app->backgroundLoaded = false;
 }
 
-void ui_draw(AppState *app, HDC hdc, const RECT *clientRect)
+void ui_update_visuals(AppState *app, double dt)
+{
+    sample_list_usage_trigger_update(app, dt);
+    sample_display_update(app, dt);
+    spectrumanalyzer_update(app, dt);
+    vumeter_update(app, dt);
+    tunnelvisualizer_update(app, dt);
+}
+
+void ui_release_visuals(void)
+{
+    spectrumanalyzer_release();
+    tunnelvisualizer_release();
+    sample_list_release();
+    free(g_offlineBackgroundPixels);
+    g_offlineBackgroundPixels = NULL;
+    g_offlineBackgroundAttempted = false;
+}
+
+static void ui_draw_export_progress(AppState *app, HDC hdc, const RECT *clientRect, unsigned int percent)
+{
+    const int width = clientRect->right - clientRect->left;
+    const int height = clientRect->bottom - clientRect->top;
+    const int panelWidth = width < 720 ? width - 32 : 688;
+    RECT panel = { (width - panelWidth) / 2, (height - 118) / 2, (width + panelWidth) / 2, (height + 118) / 2 };
+    RECT label = { panel.left + 20, panel.top + 13, panel.right - 20, panel.top + 50 };
+    RECT bar = { panel.left + 20, panel.top + 63, panel.right - 20, panel.bottom - 20 };
+    RECT fill;
+    wchar_t text[64];
+    HBRUSH progressBrush;
+    int savedDc;
+
+    if (panelWidth < 100 || height < 118) {
+        return;
+    }
+    if (percent > 100) {
+        percent = 100;
+    }
+    FillRect(hdc, &panel, GetSysColorBrush(COLOR_BTNFACE));
+    DrawEdge(hdc, &panel, EDGE_RAISED, BF_RECT);
+    FillRect(hdc, &bar, (HBRUSH)GetStockObject(DKGRAY_BRUSH));
+    DrawEdge(hdc, &bar, EDGE_SUNKEN, BF_RECT | BF_ADJUST);
+    fill = bar;
+    fill.right = fill.left + (fill.right - fill.left) * (int)percent / 100;
+    progressBrush = CreateSolidBrush(RGB(0xFF, 0xDD, 0x00));
+    if (progressBrush) {
+        FillRect(hdc, &fill, progressBrush);
+        DeleteObject(progressBrush);
+    }
+
+    swprintf(text, sizeof(text) / sizeof(text[0]), L"Exporting MP4  %u%%", percent);
+    savedDc = SaveDC(hdc);
+    SelectObject(hdc, app->fonts.info2);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, GetSysColor(COLOR_BTNTEXT));
+    DrawTextW(hdc, text, -1, &label, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    RestoreDC(hdc, savedDc);
+}
+
+static void ui_render(AppState *app, HDC hdc, const RECT *clientRect, bool exportActive, uint32_t *pixels)
 {
     RECT statusClip;
 
@@ -408,7 +498,7 @@ void ui_draw(AppState *app, HDC hdc, const RECT *clientRect)
     }
 
     if (app->backgroundLoaded) {
-        ui_draw_image(hdc, clientRect, &app->background);
+        ui_draw_background(hdc, clientRect, &app->background, pixels);
     } else {
         ui_draw_fallback_shell(app, hdc, clientRect);
     }
@@ -416,7 +506,7 @@ void ui_draw(AppState *app, HDC hdc, const RECT *clientRect)
     ui_draw_shadowed_text(
         hdc,
         app->fonts.dir,
-        L"v1.1",
+        HYPERPLAYER_DISPLAY_VERSION,
         1368,
         68,
         COLOR_INFO,
@@ -428,18 +518,23 @@ void ui_draw(AppState *app, HDC hdc, const RECT *clientRect)
     );
 
     pattern_view_draw(app, hdc);
-    sample_list_usage_trigger_draw(app, hdc);
-    sample_list_draw(app, hdc);
+    if (pixels != NULL) {
+        sample_list_draw_offline(app, hdc, pixels, clientRect->right - clientRect->left);
+    } else {
+        sample_list_usage_trigger_draw(app, hdc);
+        sample_list_draw(app, hdc);
+    }
     player_draw_songinfo(app, hdc);
     if (app->showFileBrowser) {
         directory_listing_draw(app, hdc);
-    } else {
-        tunnelvisualizer_draw(app, hdc);
+    } else if (pixels == NULL) {
+        tunnelvisualizer_draw(app, hdc, NULL, 0);
     }
     sample_display_draw(app, hdc);
     spectrumanalyzer_draw(app, hdc);
     vumeter_draw(app, hdc);
     quadrascope_draw(app, hdc);
+    action_buttons_draw_export(app, hdc, exportActive);
 
     statusClip.left = 1362;
     statusClip.top = 1053;
@@ -459,4 +554,32 @@ void ui_draw(AppState *app, HDC hdc, const RECT *clientRect)
         &statusClip,
         DT_LEFT | DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS
     );
+}
+
+void ui_draw(AppState *app, HDC hdc, const RECT *clientRect)
+{
+    unsigned int percent = 0;
+    bool exportActive;
+
+    if (!app || !hdc || !clientRect) {
+        return;
+    }
+
+    exportActive = mp4_export_get_progress(app, &percent);
+    ui_render(app, hdc, clientRect, exportActive, NULL);
+    if (exportActive) {
+        ui_draw_export_progress(app, hdc, clientRect, percent);
+    }
+}
+
+void ui_draw_offline(AppState *app, HDC hdc, uint32_t *pixels)
+{
+    const RECT frame = { 0, 0, UI_OFFLINE_WIDTH, UI_OFFLINE_HEIGHT };
+    if (pixels != NULL) {
+        tunnelvisualizer_prepare_offline(app);
+    }
+    ui_render(app, hdc, &frame, false, pixels);
+    if (pixels != NULL) {
+        tunnelvisualizer_draw(app, hdc, pixels, UI_OFFLINE_WIDTH);
+    }
 }
