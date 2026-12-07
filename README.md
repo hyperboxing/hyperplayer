@@ -2,6 +2,8 @@
 
 [Download Hyperplayer v1.2 for Windows](https://github.com/hyperboxing/hyperplayer/releases/tag/v1.2)
 
+NOW WITH MP4 EXPORT!
+
 Hyperplayer is a Windows desktop Amiga-MOD player written in C, built around a tracker-style interface inspired by the Amiga ProTracker 2.3.
 I made this mainly to use as a base for videocapping playback for demoparty competitions and YouTube videos. I would consider it to be a "Amiga MOD compo player".
 It loads and plays module files, shows live playback state, displays pattern data, exposes sample information, and renders multiple synchronized visualizers in the same UI. The app initializes a default hyperplayer.ini on first start, opens a configurable default folder, and is designed around a fixed 1920×1080 interface layout. If the file hyperplayer.ini is missing, it will create it on start with all the default settings.
