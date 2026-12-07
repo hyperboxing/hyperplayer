@@ -1,8 +1,10 @@
 **Hyperplayer**
 
-[Download Hyperplayer v1.2 for Windows](https://github.com/hyperboxing/hyperplayer/releases/tag/v1.2)
+[Download Hyperplayer v1.2 for Windows with FFmpeg included](https://github.com/hyperboxing/hyperplayer/releases/download/v1.2/hyperplayer_v1.2_win64.zip)
 
 NOW WITH MP4 EXPORT!
+
+Extract the ZIP and run `hyperplayer_v1.2.exe`. Keep the included `ffmpeg.exe` beside it to use MP4 Export.
 
 Hyperplayer is a Windows desktop Amiga-MOD player written in C, built around a tracker-style interface inspired by the Amiga ProTracker 2.3.
 I made this mainly to use as a base for videocapping playback for demoparty competitions and YouTube videos. I would consider it to be a "Amiga MOD compo player".
@@ -70,7 +72,7 @@ Each load scans up to ten minutes of decoded audio in the background. Playback w
 
 Click **MP4 Export** and choose a destination. The export uses the current module's normalization gain and renders one playthrough from the beginning with the tracker UI and visualizers at 1920 × 1080 and 30 FPS. The video starts with two seconds of the loaded display and ends with two seconds of the stopped display. Live controls remain available during export. Closing the player cancels an active export.
 
-The Windows ZIP includes `ffmpeg.exe` for MP4 export. Keep it beside `hyperplayer_v1.2.exe` when moving the player. [Bundled FFmpeg source and build instructions](https://github.com/hyperboxing/hyperplayer/releases/download/v1.2/hyperplayer_v1.2_ffmpeg_source.zip)
+[Bundled FFmpeg source and build instructions](https://github.com/hyperboxing/hyperplayer/releases/download/v1.2/hyperplayer_v1.2_ffmpeg_source.zip)
 
 A source-only build can use the Windows x64 FFmpeg Essentials build. Copy `bin\ffmpeg.exe` from that archive beside the player. [FFmpeg 9.1 Essentials downloads](https://github.com/GyanD/codexffmpeg/releases/tag/9.1)
 
